@@ -579,13 +579,20 @@ def run():
     uam_taxi_log_file.close()
     sys.stdout.flush()
 
+# UAM
+def has_walkingareas(net_path: str) -> bool:
+    edges = sumolib.xml.parse_fast(net_path, "edge", ["id", "function"])
+    return any(edge.function == "walkingarea" for edge in edges)
+
+
 # both
-def generate_start_config(sumo_binary: str, results_folder) -> list[str]:
+def generate_start_config(sumo_binary: str, results_folder, net_path: str) -> list[str]:
     """
     Appends all start arguments as defined in simConfig.py and their respective file locations to a list of strings.
     This list is then returned and used to start traci with the appropriate start arguments.
 
     :param sumo_binary: string with information about the binary (sumo or sumo-gui)
+    :param net_path: path of the network file of the scenario
     """
     if options.scenario_path:
         start_config = [sumo_binary, "-c", options.scenario_path]
@@ -598,6 +605,10 @@ def generate_start_config(sumo_binary: str, results_folder) -> list[str]:
     start_config.append("traci")
     start_config.append("--device.taxi.idle-algorithm") # UAM
     start_config.append("taxistand")
+    if has_walkingareas(net_path): # UAM
+        # Taxis may use the lane of a hub, so netconvert builds no walking area that leads to it. Pedestrians then reach
+        # the hub only through the access elements of its stop, which SUMO uses only if transfers take place at stops.
+        start_config += ["--persontrip.transfer.walk-taxi", "ptStops", "--persontrip.transfer.taxi-walk", "ptStops"]
     start_config.append("--lateral-resolution")
     start_config.append(str(config.lateral_resolution))
     start_config.append("--step-length")
@@ -778,7 +789,7 @@ if __name__ == '__main__':
 
     if not config.loop:  # run simulation once
         results_folder = get_new_results_folder()
-        traci_start_config = generate_start_config(sumoBinary, results_folder)
+        traci_start_config = generate_start_config(sumoBinary, results_folder, net_path)
         # traci starts sumo as a subprocess and then this script connects and runs
         traci.start(traci_start_config)
         run()
@@ -789,7 +800,7 @@ if __name__ == '__main__':
             if config.uam_density > 1.0:  # we can't convert over 100% of vehicles to alternatives
                 break
             results_folder = get_new_results_folder()
-            traci_start_config = generate_start_config(sumoBinary, results_folder)
+            traci_start_config = generate_start_config(sumoBinary, results_folder, net_path)
             # traci starts sumo as a subprocess and then this script connects and runs
             traci.start(traci_start_config)
             run()
