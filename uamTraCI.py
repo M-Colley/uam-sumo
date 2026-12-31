@@ -165,24 +165,31 @@ def increment_reservation_waiting_time(reservation_dict):
 
 # UAM
 def dispatch_uam_vehicles(reservation_dict, parking_area_edges):
-    to_delete_entries = []
-    for entry in reservation_dict:
-        if (reservation_dict[entry]["total_waiting_time"] >= config.group_finding_time
-                or reservation_dict[entry]["waiting_ped_count"] >= config.uam_vehicle_capacity):
-            reservations = (reservation_dict[entry]["reservation_id_list"]
-                            + reservation_dict[entry]["reservation_id_list"])
-            # TODO: limit to veh capacity
-            starting_coordinate = traci.person.getPosition(reservation_dict[entry]["id_list"][0])
+    for entry, group in list(reservation_dict.items()):
+        if (group["total_waiting_time"] >= config.group_finding_time
+                or group["waiting_ped_count"] >= config.uam_vehicle_capacity):
+            starting_coordinate = traci.person.getPosition(group["id_list"][0])
             closest_taxi = get_best_uam_vehicle(entry[0], parking_area_edges, starting_coordinate)
             if closest_taxi == "error":
                 continue
-            traci.vehicle.dispatchTaxi(closest_taxi, reservations)
-            to_delete_entries.append(entry)
-    for to_delete_entry in to_delete_entries:
-        del reservation_dict[to_delete_entry]
+            seats = min(config.uam_vehicle_capacity, traci.vehicle.getPersonCapacity(closest_taxi))
+            reservations = group["reservation_id_list"][:seats]
+            # the first occurrence of a reservation is the pick-up, the second one the drop-off
+            traci.vehicle.dispatchTaxi(closest_taxi, reservations + reservations)
+            if len(group["reservation_id_list"]) > seats:
+                # the pedestrians without a seat form the next group
+                group["total_waiting_time"] = 0
+                group["waiting_ped_count"] -= seats
+                del group["id_list"][:seats]
+                del group["reservation_id_list"][:seats]
+            else:
+                del reservation_dict[entry]
 
 # UAM
 def get_best_uam_vehicle(from_edge, parking_area_edges, starting_coordinate):
+    # a taxi that is dispatched again while it serves other customers would abandon them
+    idle_taxis = set(traci.vehicle.getTaxiFleet(0))
+
     # iterate over parking areas on departure edge
     # for parking_area in (parking_area_edges[from_edge]):
     for parking_area in (parking_area_edges["-" + from_edge]):
@@ -191,7 +198,7 @@ def get_best_uam_vehicle(from_edge, parking_area_edges, starting_coordinate):
         if len(parking_taxis) != 0:
             for taxi in parking_taxis:
                 # check if taxi has no pending reservation
-                if taxi in traci.vehicle.getTaxiFleet(0):
+                if taxi in idle_taxis:
                     return taxi
 
     # no taxi is available at a parking area at the departure edge, search for alternative taxi
@@ -202,6 +209,8 @@ def get_best_uam_vehicle(from_edge, parking_area_edges, starting_coordinate):
         if "uam" not in parking_area:
             continue
         for taxi in traci.parkingarea.getVehicleIDs(parking_area):
+            if taxi not in idle_taxis:
+                continue
             distance = math.dist(starting_coordinate, traci.vehicle.getPosition(taxi))
             if distance < closest_distance:
                 closest_distance = distance
