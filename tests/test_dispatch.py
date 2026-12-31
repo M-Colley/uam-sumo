@@ -85,3 +85,18 @@ def test_busy_taxis_are_not_dispatched_again(simulation):
 
     assert dispatched == []
     assert reservations[HUBS]["waiting_ped_count"] == 4
+
+
+@pytest.mark.parametrize("verbosity", [uamTraCI.Verbosity.NONE, uamTraCI.Verbosity.SPARSE])
+def test_vehicles_without_a_sidewalk_nearby_are_skipped(monkeypatch, verbosity):
+    traci = uamTraCI.traci
+    monkeypatch.setattr(uamTraCI.config, "verbosity", verbosity)
+    monkeypatch.setattr(uamTraCI.config, "uam_density", 1.0)
+    monkeypatch.setattr(uamTraCI, "allowed_on_edge", lambda v_class, edge: False)
+    monkeypatch.setattr(uamTraCI, "find_alternative_edge", lambda v_class, edge: "")
+    monkeypatch.setattr(traci.simulation, "getTime", lambda: 0)
+    monkeypatch.setattr(traci.vehicle, "getTypeID", lambda vehicle: "car")
+    monkeypatch.setattr(traci.vehicle, "getRoute", lambda vehicle: ("first", "last"))
+    monkeypatch.setattr(traci.vehicletype, "getVehicleClass", lambda vehicle_type: "passenger")
+
+    assert uamTraCI.create_uam_customers({"car0"}, 0, None, set(), {}) == set()

@@ -68,7 +68,7 @@ def get_options():
                                                               "Does not equal real time seconds. A value of 3600 would mean that one hour would get "
                                                               "simulated.")
 
-    arg_parser.add_argument("--step_length", dest="step_length", type=int,
+    arg_parser.add_argument("--step_length", dest="step_length", type=float,
                             help="Default = " + str(
                                 config.step_length) + ". Defines the length of each simulated step. "
                                                       "Setting this to 1 equals one step per simulated second. 0.25 equals four steps. "
@@ -262,14 +262,14 @@ def create_uam_customers(new_vehicles: set[str], step, uam_log_writer, uam_custo
                 if start_edge == "":  # no alternative found in config.alternative_edge_radius
                     if config.verbosity >= Verbosity.SPARSE:
                         print("Could not find an alternative start edge for " + vehicle + ". Skipping.")
-                        continue
+                    continue
             dest_edge = route[-1]
             if not allowed_on_edge("pedestrian", dest_edge):
                 dest_edge = find_alternative_edge("pedestrian", dest_edge)
                 if dest_edge == "":  # no alternative found in config.alternative_edge_radius
                     if config.verbosity >= Verbosity.SPARSE:
                         print("Could not find an alternative destination edge for " + vehicle + ". Skipping.")
-                        continue
+                    continue
 
             start_coords = traci.junction.getPosition(traci.edge.getFromJunction(start_edge))
             dest_coords = traci.junction.getPosition(traci.edge.getFromJunction(dest_edge))
@@ -524,7 +524,8 @@ def run():
 
 
     # start of the main simulation loop
-    while traci.simulation.getTime() <= config.seconds_to_simulate:
+    end = traci.simulation.getTime() + config.seconds_to_simulate  # a scenario can begin later than at 0
+    while traci.simulation.getTime() <= end:
         traci.simulationStep()
 
         if config.verbosity >= Verbosity.NORMAL:
@@ -573,7 +574,7 @@ def run():
 
         last_step_vehicles = set(traci.vehicle.getIDList())  # save current vehicles for the next simulation step
         last_step_peds = set(traci.person.getIDList())  # save current vehicles for the next simulation step
-        step += config.step_length
+        step = round(step + config.step_length, 3)  # SUMO counts in milliseconds
     traci.close()
     uam_ped_log_file.close()
     uam_taxi_log_file.close()
@@ -765,15 +766,11 @@ if __name__ == '__main__':
 
     options = get_options()
     process_options()
-    if config.scenario not in config.scenarios.keys():
-        net_path = os.path.join(os.path.dirname(options.scenario_path), ET.parse(options.scenario_path).getroot().find(
-            ".//net-file").get("value").split("/")[0])
-        scenario_path = options.scenario_path
-    else:
-        net_path = os.path.join(os.path.dirname(config.scenarios[config.scenario]),
-                                ET.parse(config.scenarios[config.scenario]).getroot().find(
-                                    ".//net-file").get("value").split("/")[0])
-        scenario_path = config.scenarios[config.scenario]
+    scenario_path = options.scenario_path or config.scenarios[config.scenario]
+    if not os.path.isfile(scenario_path):
+        sys.exit("The scenario \"" + scenario_path + "\" does not exist.")
+    net_path = os.path.join(os.path.dirname(scenario_path),
+                            ET.parse(scenario_path).getroot().find(".//net-file").get("value"))
 
     net = sumolib.net.readNet(net_path)
 
