@@ -68,7 +68,7 @@ def get_options():
                                                               "Does not equal real time seconds. A value of 3600 would mean that one hour would get "
                                                               "simulated.")
 
-    arg_parser.add_argument("--step_length", dest="step_length", type=int,
+    arg_parser.add_argument("--step_length", dest="step_length", type=float,
                             help="Default = " + str(
                                 config.step_length) + ". Defines the length of each simulated step. "
                                                       "Setting this to 1 equals one step per simulated second. 0.25 equals four steps. "
@@ -165,24 +165,31 @@ def increment_reservation_waiting_time(reservation_dict):
 
 # UAM
 def dispatch_uam_vehicles(reservation_dict, parking_area_edges):
-    to_delete_entries = []
-    for entry in reservation_dict:
-        if (reservation_dict[entry]["total_waiting_time"] >= config.group_finding_time
-                or reservation_dict[entry]["waiting_ped_count"] >= config.uam_vehicle_capacity):
-            reservations = (reservation_dict[entry]["reservation_id_list"]
-                            + reservation_dict[entry]["reservation_id_list"])
-            # TODO: limit to veh capacity
-            starting_coordinate = traci.person.getPosition(reservation_dict[entry]["id_list"][0])
+    for entry, group in list(reservation_dict.items()):
+        if (group["total_waiting_time"] >= config.group_finding_time
+                or group["waiting_ped_count"] >= config.uam_vehicle_capacity):
+            starting_coordinate = traci.person.getPosition(group["id_list"][0])
             closest_taxi = get_best_uam_vehicle(entry[0], parking_area_edges, starting_coordinate)
             if closest_taxi == "error":
                 continue
-            traci.vehicle.dispatchTaxi(closest_taxi, reservations)
-            to_delete_entries.append(entry)
-    for to_delete_entry in to_delete_entries:
-        del reservation_dict[to_delete_entry]
+            seats = min(config.uam_vehicle_capacity, traci.vehicle.getPersonCapacity(closest_taxi))
+            reservations = group["reservation_id_list"][:seats]
+            # the first occurrence of a reservation is the pick-up, the second one the drop-off
+            traci.vehicle.dispatchTaxi(closest_taxi, reservations + reservations)
+            if len(group["reservation_id_list"]) > seats:
+                # the pedestrians without a seat form the next group
+                group["total_waiting_time"] = 0
+                group["waiting_ped_count"] -= seats
+                del group["id_list"][:seats]
+                del group["reservation_id_list"][:seats]
+            else:
+                del reservation_dict[entry]
 
 # UAM
 def get_best_uam_vehicle(from_edge, parking_area_edges, starting_coordinate):
+    # a taxi that is dispatched again while it serves other customers would abandon them
+    idle_taxis = set(traci.vehicle.getTaxiFleet(0))
+
     # iterate over parking areas on departure edge
     # for parking_area in (parking_area_edges[from_edge]):
     for parking_area in (parking_area_edges["-" + from_edge]):
@@ -191,7 +198,7 @@ def get_best_uam_vehicle(from_edge, parking_area_edges, starting_coordinate):
         if len(parking_taxis) != 0:
             for taxi in parking_taxis:
                 # check if taxi has no pending reservation
-                if taxi in traci.vehicle.getTaxiFleet(0):
+                if taxi in idle_taxis:
                     return taxi
 
     # no taxi is available at a parking area at the departure edge, search for alternative taxi
@@ -202,6 +209,8 @@ def get_best_uam_vehicle(from_edge, parking_area_edges, starting_coordinate):
         if "uam" not in parking_area:
             continue
         for taxi in traci.parkingarea.getVehicleIDs(parking_area):
+            if taxi not in idle_taxis:
+                continue
             distance = math.dist(starting_coordinate, traci.vehicle.getPosition(taxi))
             if distance < closest_distance:
                 closest_distance = distance
@@ -253,14 +262,14 @@ def create_uam_customers(new_vehicles: set[str], step, uam_log_writer, uam_custo
                 if start_edge == "":  # no alternative found in config.alternative_edge_radius
                     if config.verbosity >= Verbosity.SPARSE:
                         print("Could not find an alternative start edge for " + vehicle + ". Skipping.")
-                        continue
+                    continue
             dest_edge = route[-1]
             if not allowed_on_edge("pedestrian", dest_edge):
                 dest_edge = find_alternative_edge("pedestrian", dest_edge)
                 if dest_edge == "":  # no alternative found in config.alternative_edge_radius
                     if config.verbosity >= Verbosity.SPARSE:
                         print("Could not find an alternative destination edge for " + vehicle + ". Skipping.")
-                        continue
+                    continue
 
             start_coords = traci.junction.getPosition(traci.edge.getFromJunction(start_edge))
             dest_coords = traci.junction.getPosition(traci.edge.getFromJunction(dest_edge))
@@ -515,7 +524,8 @@ def run():
 
 
     # start of the main simulation loop
-    while traci.simulation.getTime() <= config.seconds_to_simulate:
+    end = traci.simulation.getTime() + config.seconds_to_simulate  # a scenario can begin later than at 0
+    while traci.simulation.getTime() <= end:
         traci.simulationStep()
 
         if config.verbosity >= Verbosity.NORMAL:
@@ -564,19 +574,26 @@ def run():
 
         last_step_vehicles = set(traci.vehicle.getIDList())  # save current vehicles for the next simulation step
         last_step_peds = set(traci.person.getIDList())  # save current vehicles for the next simulation step
-        step += config.step_length
+        step = round(step + config.step_length, 3)  # SUMO counts in milliseconds
     traci.close()
     uam_ped_log_file.close()
     uam_taxi_log_file.close()
     sys.stdout.flush()
 
+# UAM
+def has_walkingareas(net_path: str) -> bool:
+    edges = sumolib.xml.parse_fast(net_path, "edge", ["id", "function"])
+    return any(edge.function == "walkingarea" for edge in edges)
+
+
 # both
-def generate_start_config(sumo_binary: str, results_folder) -> list[str]:
+def generate_start_config(sumo_binary: str, results_folder, net_path: str) -> list[str]:
     """
     Appends all start arguments as defined in simConfig.py and their respective file locations to a list of strings.
     This list is then returned and used to start traci with the appropriate start arguments.
 
     :param sumo_binary: string with information about the binary (sumo or sumo-gui)
+    :param net_path: path of the network file of the scenario
     """
     if options.scenario_path:
         start_config = [sumo_binary, "-c", options.scenario_path]
@@ -589,6 +606,10 @@ def generate_start_config(sumo_binary: str, results_folder) -> list[str]:
     start_config.append("traci")
     start_config.append("--device.taxi.idle-algorithm") # UAM
     start_config.append("taxistand")
+    if has_walkingareas(net_path): # UAM
+        # Taxis may use the lane of a hub, so netconvert builds no walking area that leads to it. Pedestrians then reach
+        # the hub only through the access elements of its stop, which SUMO uses only if transfers take place at stops.
+        start_config += ["--persontrip.transfer.walk-taxi", "ptStops", "--persontrip.transfer.taxi-walk", "ptStops"]
     start_config.append("--lateral-resolution")
     start_config.append(str(config.lateral_resolution))
     start_config.append("--step-length")
@@ -745,15 +766,11 @@ if __name__ == '__main__':
 
     options = get_options()
     process_options()
-    if config.scenario not in config.scenarios.keys():
-        net_path = os.path.join(os.path.dirname(options.scenario_path), ET.parse(options.scenario_path).getroot().find(
-            ".//net-file").get("value").split("/")[0])
-        scenario_path = options.scenario_path
-    else:
-        net_path = os.path.join(os.path.dirname(config.scenarios[config.scenario]),
-                                ET.parse(config.scenarios[config.scenario]).getroot().find(
-                                    ".//net-file").get("value").split("/")[0])
-        scenario_path = config.scenarios[config.scenario]
+    scenario_path = options.scenario_path or config.scenarios[config.scenario]
+    if not os.path.isfile(scenario_path):
+        sys.exit("The scenario \"" + scenario_path + "\" does not exist.")
+    net_path = os.path.join(os.path.dirname(scenario_path),
+                            ET.parse(scenario_path).getroot().find(".//net-file").get("value"))
 
     net = sumolib.net.readNet(net_path)
 
@@ -769,7 +786,7 @@ if __name__ == '__main__':
 
     if not config.loop:  # run simulation once
         results_folder = get_new_results_folder()
-        traci_start_config = generate_start_config(sumoBinary, results_folder)
+        traci_start_config = generate_start_config(sumoBinary, results_folder, net_path)
         # traci starts sumo as a subprocess and then this script connects and runs
         traci.start(traci_start_config)
         run()
@@ -780,7 +797,7 @@ if __name__ == '__main__':
             if config.uam_density > 1.0:  # we can't convert over 100% of vehicles to alternatives
                 break
             results_folder = get_new_results_folder()
-            traci_start_config = generate_start_config(sumoBinary, results_folder)
+            traci_start_config = generate_start_config(sumoBinary, results_folder, net_path)
             # traci starts sumo as a subprocess and then this script connects and runs
             traci.start(traci_start_config)
             run()
