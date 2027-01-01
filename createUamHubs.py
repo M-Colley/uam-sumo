@@ -145,7 +145,7 @@ def connect_junctions(net_file, junction_ids, out_file_path, edge_coord_dict, co
 
 
 def generate_additionals(edges: list[str], add_file, net_file, out_add_file, coordinates: list[(float, float)], pa_edge_ids):
-    tree = ET.parse(add_file)
+    tree = ET.parse(add_file) if add_file else ET.ElementTree(ET.Element("additional"))
     root = tree.getroot()
     edge_count = 0
     pa_ids = list()
@@ -447,7 +447,10 @@ def create_new_sumocfg(sumocfg_file, net_file, rou_files, add_files, hub_count):
 
     root.find('.//net-file').set('value', net_file)
     root.find('.//route-files').set('value', ",".join(rou_files))
-    root.find('.//additional-files').set('value', ",".join(add_files))
+    additional_files = root.find('.//additional-files')
+    if additional_files is None:
+        additional_files = ET.SubElement(root.find('.//net-file/..'), 'additional-files')
+    additional_files.set('value', ",".join(add_files))
     # root.find('.//additional-files').set('value', ",".join(add_files))
     # root.find('.//additional-files').set('value', add_files)
 
@@ -520,10 +523,11 @@ def generate_hubs(coordinates: list[(float, float)]):
                             ET.parse(sumocfg_path).getroot().find(".//net-file").get("value").split("/")[0])
     net_file = ET.parse(sumocfg_path).getroot().find(".//net-file").get("value").split("/")[0]
     route_files = ET.parse(sumocfg_path).getroot().find(".//route-files").get("value").split("/")[0].split(",")
-    add_files = ET.parse(sumocfg_path).getroot().find(".//additional-files").get("value").split("/")[0].split(",")
+    additional_files = ET.parse(sumocfg_path).getroot().find(".//additional-files")
+    add_files = [] if additional_files is None else additional_files.get("value").split("/")[0].split(",")
 
     route_path = os.path.join(os.path.dirname(sumocfg_path), route_files[0])
-    add_path = os.path.join(os.path.dirname(sumocfg_path), add_files[0])
+    add_path = os.path.join(os.path.dirname(sumocfg_path), add_files[0]) if add_files else ""
 
     if not (os.path.isfile(sumocfg_path)):
         print("Not a valid sumocfg path.")
@@ -534,7 +538,7 @@ def generate_hubs(coordinates: list[(float, float)]):
     if not (os.path.isfile(os.path.join(sumocfg_dir_path, route_files[0]))):
         print("Not a valid route path.")
         return
-    if not (os.path.isfile(os.path.join(sumocfg_dir_path, add_files[0]))):
+    if add_path and not (os.path.isfile(add_path)):
         print("Not a valid additionals path.")
         return
 
@@ -548,7 +552,7 @@ def generate_hubs(coordinates: list[(float, float)]):
     #    os.makedirs(new_dir_path)
     test_net_path = os.path.join(sumocfg_dir_path, str(int(len(coordinates))) + "_uam_hubs_" + str(os.path.basename(net_path)))
     test_rou_path = os.path.join(sumocfg_dir_path, str(int(len(coordinates))) + "_uam_hubs_" + str(os.path.basename(route_path)))
-    test_add_path = os.path.join(sumocfg_dir_path, str(int(len(coordinates))) + "_uam_hubs_" + str(os.path.basename(add_path)))
+    test_add_path = os.path.join(sumocfg_dir_path, str(int(len(coordinates))) + "_uam_hubs_" + str(os.path.basename(add_path) or "additional.add.xml"))
 
     new_net_path = os.path.join(os.path.dirname(net_path), "no_taxis_" + str(os.path.basename(net_path)))
     #disallow_taxis(net_path, new_net_path)
@@ -591,7 +595,7 @@ def generate_hubs(coordinates: list[(float, float)]):
     #route_files[0] = os.path.basename(new_route_path)
     route_files[0] = os.path.basename(test_rou_path)
     #add_files[0] = os.path.basename(new_add_path)
-    add_files[0] = os.path.basename(test_add_path)
+    add_files[:1] = [os.path.basename(test_add_path)]
     #create_new_sumocfg(sumocfg_path, os.path.basename(new_net_path), route_files, add_files)
     create_new_sumocfg(sumocfg_path, os.path.basename(test_net_path), route_files, add_files, int(len(coordinates)))
 
